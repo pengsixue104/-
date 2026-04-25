@@ -2,14 +2,16 @@ import streamlit as st
 import docx
 import re
 import random
-import io
+import json
+import os
 
-# 设置网页标题和图标
-st.set_page_config(page_title="逻辑判断智能刷题", page_icon="📝")
+# --- 页面配置 ---
+st.set_page_config(page_title="逻辑判断智能刷题V2", page_icon="🎓", layout="wide")
 
-# --- 解析逻辑 ---
+# --- 核心解析逻辑 ---
+@st.cache_data
 def parse_docx(q_file, a_file):
-    # 解析题目
+    # 题目解析
     q_doc = docx.Document(q_file)
     qs = {}
     curr_id = None
@@ -27,7 +29,7 @@ def parse_docx(q_file, a_file):
             elif not any(x in text for x in ['练习题', '逻辑判断']):
                 qs[curr_id]["q"] += "\n" + text
 
-    # 解析答案
+    # 答案解析
     a_doc = docx.Document(a_file)
     curr_id = None
     is_parsing_note = False
@@ -50,60 +52,102 @@ def parse_docx(q_file, a_file):
     
     return [v for v in qs.values() if v["ans"]]
 
-# --- 界面逻辑 ---
-st.title("🎯 逻辑判断智能刷题系统")
-st.markdown("上传 Word 文档后即可开始练习，支持手机访问。")
+# --- 错题本持久化 ---
+def save_errors(wrong_list):
+    with open("my_errors.json", "w", encoding="utf-8") as f:
+        json.dump(wrong_list, f, ensure_ascii=False)
 
-# 侧边栏上传
+def load_errors():
+    if os.path.exists("my_errors.json"):
+        with open("my_errors.json", "r", encoding="utf-8") as f:
+            return json.load(f)
+    return []
+
+# --- 初始化 Session State ---
+if 'index' not in st.session_state: st.session_state.index = 0
+if 'wrong_pool' not in st.session_state: st.session_state.wrong_pool = load_errors()
+if 'mode' not in st.session_state: st.session_state.mode = "全量练习"
+
+# --- 界面 ---
+st.title("🎓 逻辑判断智能刷题系统 V2.0")
+
 with st.sidebar:
-    st.header("📁 数据导入")
-    file_q = st.file_uploader("上传【本题篇】", type="docx")
-    file_a = st.file_uploader("上传【解析篇】", type="docx")
-    if st.button("清空进度"):
-        st.session_state.clear()
+    st.header("⚙️ 控制面板")
+    file_q = st.file_uploader("1. 上传本题篇", type="docx")
+    file_a = st.file_uploader("2. 上传解析篇", type="docx")
+    
+    st.divider()
+    
+    st.session_state.mode = st.radio("选择模式", ["全量练习", "错题复习"])
+    
+    if st.button("🔥 清空所有错题记录"):
+        if os.path.exists("my_errors.json"): os.remove("my_errors.json")
+        st.session_state.wrong_pool = []
         st.rerun()
 
+# --- 主逻辑 ---
 if file_q and file_a:
-    if 'quiz_data' not in st.session_state:
-        data = parse_docx(file_q, file_a)
-        random.shuffle(data)
-        st.session_state.quiz_data = data
-        st.session_state.index = 0
-        st.session_state.wrong_count = 0
-
-    data = st.session_state.quiz_data
-    idx = st.session_state.index
-
-    if idx < len(data):
-        item = data[idx]
-        
-        # 进度条
-        st.progress((idx + 1) / len(data))
-        st.write(f"**当前进度：{idx + 1} / {len(data)} | 错题数：{st.session_state.wrong_count}**")
-        
-        st.info(f"题目 {item['id']}：\n\n{item['q']}")
-        
-        # 用户答题
-        user_choice = st.radio("选择你的答案：", item['opts'], index=None, key=f"q_{idx}")
-        
-        if st.button("提交答案"):
-            if user_choice:
-                user_ans = user_choice[0]
-                if user_ans == item['ans']:
-                    st.success("🎉 太棒了！答对了！")
-                    st.balloons()
-                else:
-                    st.session_state.wrong_count += 1
-                    st.error(f"❌ 答错了，正确答案是：{item['ans']}")
-                    st.markdown(f"**【解析】**\n{item['note']}")
-            else:
-                st.warning("请选择一个选项再提交")
-        
-        if st.button("下一题 ➡️"):
-            st.session_state.index += 1
-            st.rerun()
+    # 加载数据
+    all_data = parse_docx(file_q, file_a)
+    
+    # 根据模式切换题库
+    current_pool = all_data if st.session_state.mode == "全量练习" else st.session_state.wrong_pool
+    
+    if not current_pool:
+        st.warning(f"当前【{st.session_state.mode}】模式下没有题目哦！")
     else:
-        st.success("🎊 恭喜！你已完成所有题目！")
-        st.write(f"总计练习：{len(data)} 题，错题数：{st.session_state.wrong_count}")
+        # 防止越界
+        if st.session_state.index >= len(current_pool):
+            st.session_state.index = 0
+            
+        item = current_pool[st.session_state.index]
+        
+        # 顶部信息栏
+        col_info1, col_info2 = st.columns([3, 1])
+        with col_info1:
+            st.progress((st.session_state.index + 1) / len(current_pool))
+        with col_info2:
+            st.write(f"进度: {st.session_state.index + 1} / {len(current_pool)}")
+
+        # 题目显示
+        st.markdown(f"### 题目 {item['id']}")
+        st.info(item['q'])
+        
+        # 答题区
+        # 使用 key 绑定题目 ID，确保切换题目时选项重置
+        user_choice = st.radio("请选择：", item['opts'], index=None, key=f"radio_{item['id']}_{st.session_state.index}")
+        
+        # 按钮区
+        btn_col1, btn_col2, btn_col3, btn_col4 = st.columns([1,1,1,1])
+        
+        with btn_col1:
+            if st.button("⬅️ 上一题") and st.session_state.index > 0:
+                st.session_state.index -= 1
+                st.rerun()
+                
+        with btn_col2:
+            if st.button("🔎 提交/查看答案"):
+                if user_choice:
+                    user_letter = user_choice[0]
+                    if user_letter == item['ans']:
+                        st.success("✅ 答对了！")
+                    else:
+                        st.error(f"❌ 答错了，正确答案是：{item['ans']}")
+                        st.markdown(f"**【解析】**\n{item['note']}")
+                        # 记录错题
+                        if not any(x['id'] == item['id'] for x in st.session_state.wrong_pool):
+                            st.session_state.wrong_pool.append(item)
+                            save_errors(st.session_state.wrong_pool)
+                else:
+                    st.warning("请先选一个选项")
+
+        with btn_col3:
+            if st.button("下一题 ➡️") and st.session_state.index < len(current_pool) - 1:
+                st.session_state.index += 1
+                st.rerun()
+
+        with btn_col4:
+            st.write(f"📊 错题本共: {len(st.session_state.wrong_pool)} 题")
+
 else:
-    st.warning("👈 请在左侧侧边栏上传 Word 题库文件。")
+    st.info("💡 请在左侧上传 Word 文档开始刷题。程序会自动匹配题目与答案。")
